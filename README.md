@@ -55,13 +55,6 @@ ARG CLOUDFLARE_IP_VERSION=v0.1.0
 RUN xcaddy build --with github.com/guzlewski/caddy-cloudflare-ip/src@${CLOUDFLARE_IP_VERSION}
 ```
 
-## Repository settings
-
-- Install the [Renovate app](https://github.com/apps/renovate).
-- Ruleset on `master`: require pull requests and the checks `test (go.mod)`, `test (stable)` and `build`.
-- Ruleset on `v*` tags: block updates and deletion.
-- Allow GitHub Actions to create pull requests, and enable CodeQL default setup.
-
 ## Development
 
 ```sh
