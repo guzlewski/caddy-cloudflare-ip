@@ -3,7 +3,7 @@
 A security-hardened Caddy module that supplies [Cloudflare's IP ranges](https://www.cloudflare.com/ips/) to
 [`trusted_proxies`](https://caddyserver.com/docs/caddyfile/options#trusted-proxies). Drop-in replacement for
 [WeidiDeng/caddy-cloudflare-ip](https://github.com/WeidiDeng/caddy-cloudflare-ip): same module ID, Caddyfile syntax and
-JSON fields, so don't build both into one Caddy.
+JSON fields, so don't build both into one Caddy. It can also trust your own ranges alongside Cloudflare's.
 
 ## Usage
 
@@ -27,6 +27,18 @@ xcaddy build --with github.com/guzlewski/caddy-cloudflare-ip/src
 |------------|---------|---------------------------|
 | `interval` | `1h`    | ≥ `1m`                    |
 | `timeout`  | `30s`   | > 0, ≤ `5m`, ≤ `interval` |
+
+To also trust other proxies, list them after `cloudflare`, as with Caddy's `static` source: `private_ranges` adds
+Caddy's private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `fd00::/8`, `::1`), and any
+CIDR or IP adds itself.
+
+```caddyfile
+trusted_proxies cloudflare private_ranges 198.51.100.7 {
+	interval 12h
+}
+```
+
+These come from your config, so they are trusted as written; only the downloaded lists are validated.
 
 ## Hardening
 

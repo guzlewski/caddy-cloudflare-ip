@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -18,27 +20,30 @@ import (
 
 func TestUnmarshalCaddyfile(t *testing.T) {
 	for _, tc := range []struct {
-		name              string
-		caddyfile         string
-		valid             bool
-		interval, timeout time.Duration
+		name      string
+		caddyfile string
+		valid     bool
+		want      Source
 	}{
-		{"defaults", "cloudflare", true, 0, 0},
-		{"interval and timeout", "cloudflare {\n interval 12h\n timeout 15s\n}", true, 12 * time.Hour, 15 * time.Second},
-		{"days", "cloudflare {\n interval 1d\n}", true, 24 * time.Hour, 0},
-		{"extra argument", "cloudflare extra", false, 0, 0},
-		{"missing value", "cloudflare {\n interval\n}", false, 0, 0},
-		{"two values", "cloudflare {\n interval 1h 2h\n}", false, 0, 0},
-		{"invalid duration", "cloudflare {\n interval nope\n}", false, 0, 0},
-		{"unknown option", "cloudflare {\n url https://evil.example\n}", false, 0, 0},
+		{"defaults", "cloudflare", true, Source{}},
+		{"interval and timeout", "cloudflare {\n interval 12h\n timeout 15s\n}", true,
+			Source{Interval: caddy.Duration(12 * time.Hour), Timeout: caddy.Duration(15 * time.Second)}},
+		{"days", "cloudflare {\n interval 1d\n}", true, Source{Interval: caddy.Duration(24 * time.Hour)}},
+		{"private ranges", "cloudflare private_ranges", true, Source{Ranges: privateRanges}},
+		{"ranges and options", "cloudflare 203.0.113.0/24 private_ranges {\n interval 2h\n}", true,
+			Source{Interval: caddy.Duration(2 * time.Hour), Ranges: append([]string{"203.0.113.0/24"}, privateRanges...)}},
+		{"missing value", "cloudflare {\n interval\n}", false, Source{}},
+		{"two values", "cloudflare {\n interval 1h 2h\n}", false, Source{}},
+		{"invalid duration", "cloudflare {\n interval nope\n}", false, Source{}},
+		{"unknown option", "cloudflare {\n url https://evil.example\n}", false, Source{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var m Source
 			err := m.UnmarshalCaddyfile(caddyfile.NewTestDispenser(tc.caddyfile))
 			if (err == nil) != tc.valid {
 				t.Errorf("err = %v", err)
-			} else if tc.valid && (time.Duration(m.Interval) != tc.interval || time.Duration(m.Timeout) != tc.timeout) {
-				t.Errorf("interval = %v, timeout = %v", m.Interval, m.Timeout)
+			} else if tc.valid && !reflect.DeepEqual(m, tc.want) {
+				t.Errorf("got %+v, want %+v", m, tc.want)
 			}
 		})
 	}
@@ -75,6 +80,50 @@ func TestProvisionAppliesDefaultsAndServesFallback(t *testing.T) {
 	}
 	if len(m.GetIPRanges(nil)) == 0 {
 		t.Error("no ranges before the first fetch")
+	}
+}
+
+func TestExtraRangesAreTrustedAlongsideCloudflare(t *testing.T) {
+	withoutNetwork(t)
+	cloudflare := *cloudflareRanges.Load()
+	m := provision(t, Source{Ranges: privateRanges})
+
+	got := m.GetIPRanges(nil)
+	for _, want := range []string{"10.0.0.0/8", "127.0.0.0/8", "::1/128"} {
+		if !slices.Contains(got, netip.MustParsePrefix(want)) {
+			t.Errorf("%s missing from %v", want, got)
+		}
+	}
+	if len(got) != len(cloudflare)+len(privateRanges) || !slices.Equal(got[:len(cloudflare)], cloudflare) {
+		t.Errorf("Cloudflare ranges not kept: %v", got)
+	}
+}
+
+func TestSourcesDoNotShareCombinedRanges(t *testing.T) {
+	withoutNetwork(t)
+	saved := cloudflareRanges.Load()
+	t.Cleanup(func() { cloudflareRanges.Store(saved) })
+	withSpareCapacity := slices.Grow(slices.Clone(*saved), 8)
+	cloudflareRanges.Store(&withSpareCapacity)
+
+	lan := provision(t, Source{Ranges: []string{"10.0.0.0/8"}})
+	home := provision(t, Source{Ranges: []string{"192.168.0.0/16"}})
+	lanRanges := lan.GetIPRanges(nil)
+	home.GetIPRanges(nil)
+
+	if last := lanRanges[len(lanRanges)-1]; last != netip.MustParsePrefix("10.0.0.0/8") {
+		t.Errorf("another source's ranges overwrote this one's: ends with %s", last)
+	}
+}
+
+func TestProvisionRejectsInvalidRanges(t *testing.T) {
+	withoutNetwork(t)
+	for _, expr := range []string{"10.0.0.0/33", "nope", "10.0.0.0/8/8", ""} {
+		m := Source{Ranges: []string{expr}}
+		if err := m.Provision(caddy.Context{Context: context.Background()}); err == nil {
+			m.Cleanup()
+			t.Errorf("accepted %q", expr)
+		}
 	}
 }
 

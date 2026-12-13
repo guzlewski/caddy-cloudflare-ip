@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -22,7 +24,10 @@ const (
 	maxTimeout      = 5 * time.Minute
 )
 
-var cloudflareRanges atomic.Pointer[[]netip.Prefix]
+var (
+	cloudflareRanges atomic.Pointer[[]netip.Prefix]
+	privateRanges    = []string{"192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8", "127.0.0.1/8", "fd00::/8", "::1"}
+)
 
 func init() {
 	fallback := ranges.Fallback()
@@ -33,9 +38,11 @@ func init() {
 type Source struct {
 	Interval caddy.Duration `json:"interval,omitempty"`
 	Timeout  caddy.Duration `json:"timeout,omitempty"`
+	Ranges   []string       `json:"ranges,omitempty"`
 
-	schedule schedule
-	logger   *zap.Logger
+	extraRanges []netip.Prefix
+	schedule    schedule
+	logger      *zap.Logger
 }
 
 func (Source) CaddyModule() caddy.ModuleInfo {
@@ -55,7 +62,12 @@ func (s *Source) Provision(ctx caddy.Context) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
+	extraRanges, err := parseRanges(s.Ranges)
+	if err != nil {
+		return err
+	}
 
+	s.extraRanges = extraRanges
 	s.schedule = schedule{interval: time.Duration(s.Interval), timeout: time.Duration(s.Timeout)}
 	s.logger = ctx.Logger()
 	acquireRefresher(s.schedule, s.logger)
@@ -83,14 +95,46 @@ func (s *Source) Cleanup() error {
 	return nil
 }
 
-func (*Source) GetIPRanges(*http.Request) []netip.Prefix {
-	return *cloudflareRanges.Load()
+func (s *Source) GetIPRanges(*http.Request) []netip.Prefix {
+	cloudflare := *cloudflareRanges.Load()
+	if len(s.extraRanges) == 0 {
+		return cloudflare
+	}
+	return slices.Concat(cloudflare, s.extraRanges)
+}
+
+func parseRanges(exprs []string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, len(exprs))
+	for i, expr := range exprs {
+		prefix, err := parseRange(expr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid range %q: %w", expr, err)
+		}
+		prefixes[i] = prefix
+	}
+	return prefixes, nil
+}
+
+func parseRange(expr string) (netip.Prefix, error) {
+	if strings.Contains(expr, "/") {
+		prefix, err := netip.ParsePrefix(expr)
+		return prefix.Masked(), err
+	}
+	addr, err := netip.ParseAddr(expr)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
 func (s *Source) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 	d.Next()
-	if d.NextArg() {
-		return d.ArgErr()
+	for d.NextArg() {
+		if d.Val() == "private_ranges" {
+			s.Ranges = append(s.Ranges, privateRanges...)
+			continue
+		}
+		s.Ranges = append(s.Ranges, d.Val())
 	}
 	for d.NextBlock(0) {
 		var target *caddy.Duration
