@@ -1,0 +1,82 @@
+name: Update fallback IP ranges
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  BRANCH: update-cloudflare-ranges
+  TITLE: "fix: update Cloudflare fallback IP ranges"
+  SNAPSHOT_DIR: src/internal/ranges/data
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - run: go run ./src/cmd/update-ranges
+      - run: go test ./src/internal/ranges
+      - id: diff
+        run: git diff --quiet -- "$SNAPSHOT_DIR" || echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.diff.outputs.changed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot
+          path: ${{ env.SNAPSHOT_DIR }}
+          retention-days: 1
+
+  pull-request:
+    needs: snapshot
+    if: needs.snapshot.outputs.changed
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: snapshot
+          path: ${{ env.SNAPSHOT_DIR }}
+
+      - name: Open pull request with signed commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(git rev-parse HEAD)
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" -f sha="$head" -F force=true --silent ||
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$head" --silent
+
+          for file in "$SNAPSHOT_DIR"/*.txt; do
+            git diff --quiet -- "$file" && continue
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/$file" -f branch="$BRANCH" -f message="$TITLE" \
+              -f content="$(base64 -w0 "$file")" -f sha="$(git rev-parse "HEAD:$file")" --silent
+          done
+
+          body=$(printf 'Cloudflare changed its IP ranges; this changes who Caddy trusts. Review against https://www.cloudflare.com/ips/\n\n~~~diff\n%s\n~~~' \
+            "$(git diff -- "$SNAPSHOT_DIR")")
+          open_pr=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number')
+          if [ -n "$open_pr" ]; then
+            gh pr edit "$open_pr" --body "$body"
+          else
+            gh pr create --head "$BRANCH" --title "$TITLE" --body "$body"
+          fi
+          gh workflow run ci.yml --ref "$BRANCH"

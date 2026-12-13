@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      bump:
+        type: choice
+        options: [patch, minor, major]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # renovate: datasource=go depName=github.com/caddyserver/xcaddy
+  XCADDY_VERSION: v0.4.7
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        include:
+          - go-version-file: go.mod
+          - go-version: stable
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+          go-version-file: ${{ matrix.go-version-file }}
+          cache: false
+      - run: go test -race ./...
+
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go mod tidy -diff
+      - run: go vet ./...
+
+      - name: Build Caddy with the plugin
+        run: |
+          go install "github.com/caddyserver/xcaddy/cmd/xcaddy@$XCADDY_VERSION"
+          xcaddy build "$(go list -m -f '{{.Version}}' github.com/caddyserver/caddy/v2)" \
+            --output "$RUNNER_TEMP/caddy" --with "$(go list -m)/src" --replace "$(go list -m)=."
+      - run: tests/smoke.sh "$RUNNER_TEMP/caddy"
+
+  release:
+    needs: [test, build]
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          last=$(git tag --list 'v*.*.*' --sort=-v:refname | head -n1)
+          if [ -z "$last" ]; then
+            next=v0.1.0
+          elif [ "$GITHUB_EVENT_NAME" = push ] && git diff --quiet "$last" -- go.mod go.sum src ':!*_test.go' ':!src/cmd'; then
+            exit 0
+          else
+            IFS=. read -r major minor patch <<< "${last#v}"
+            case $BUMP in
+              major) next=v$((major + 1)).0.0 ;;
+              minor) next=v$major.$((minor + 1)).0 ;;
+              *) next=v$major.$minor.$((patch + 1)) ;;
+            esac
+          fi
+          [[ $next == v[01].* ]] || { echo "::error::$next needs a /v${next%%.*} module path"; exit 1; }
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
+      - if: steps.version.outputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$VERSION" --target "$GITHUB_SHA" --generate-notes
+          curl -fsS --retry 5 --retry-all-errors "https://proxy.golang.org/$(sed -n 's/^module //p' go.mod)/@v/$VERSION.info"
