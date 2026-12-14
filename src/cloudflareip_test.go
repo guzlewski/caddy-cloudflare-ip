@@ -38,12 +38,12 @@ func TestUnmarshalCaddyfile(t *testing.T) {
 		{"unknown option", "cloudflare {\n url https://evil.example\n}", false, Source{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var m Source
-			err := m.UnmarshalCaddyfile(caddyfile.NewTestDispenser(tc.caddyfile))
+			var s Source
+			err := s.UnmarshalCaddyfile(caddyfile.NewTestDispenser(tc.caddyfile))
 			if (err == nil) != tc.valid {
 				t.Errorf("err = %v", err)
-			} else if tc.valid && !reflect.DeepEqual(m, tc.want) {
-				t.Errorf("got %+v, want %+v", m, tc.want)
+			} else if tc.valid && !reflect.DeepEqual(s, tc.want) {
+				t.Errorf("got %+v, want %+v", s, tc.want)
 			}
 		})
 	}
@@ -51,20 +51,21 @@ func TestUnmarshalCaddyfile(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	for _, tc := range []struct {
+		name              string
 		interval, timeout time.Duration
 		valid             bool
 	}{
-		{time.Hour, 30 * time.Second, true},
-		{time.Minute, time.Minute, true},
-		{59 * time.Second, time.Second, false},
-		{-time.Hour, time.Second, false},
-		{time.Hour, -time.Second, false},
-		{time.Hour, 6 * time.Minute, false},
-		{2 * time.Minute, 3 * time.Minute, false},
+		{"defaults", time.Hour, 30 * time.Second, true},
+		{"at minimums", time.Minute, time.Minute, true},
+		{"interval below 1m", 59 * time.Second, time.Second, false},
+		{"negative interval", -time.Hour, time.Second, false},
+		{"negative timeout", time.Hour, -time.Second, false},
+		{"timeout above 5m", time.Hour, 6 * time.Minute, false},
+		{"timeout exceeds interval", 2 * time.Minute, 3 * time.Minute, false},
 	} {
-		t.Run(fmt.Sprintf("interval %v timeout %v", tc.interval, tc.timeout), func(t *testing.T) {
-			m := Source{Interval: caddy.Duration(tc.interval), Timeout: caddy.Duration(tc.timeout)}
-			if err := m.Validate(); (err == nil) != tc.valid {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Source{Interval: caddy.Duration(tc.interval), Timeout: caddy.Duration(tc.timeout)}
+			if err := s.Validate(); (err == nil) != tc.valid {
 				t.Errorf("err = %v", err)
 			}
 		})
@@ -73,12 +74,12 @@ func TestValidate(t *testing.T) {
 
 func TestProvisionAppliesDefaultsAndServesFallback(t *testing.T) {
 	withoutNetwork(t)
-	m := provision(t, Source{})
+	s := provision(t, Source{})
 
-	if time.Duration(m.Interval) != defaultInterval || time.Duration(m.Timeout) != defaultTimeout {
-		t.Errorf("defaults not applied: %v, %v", m.Interval, m.Timeout)
+	if time.Duration(s.Interval) != defaultInterval || time.Duration(s.Timeout) != defaultTimeout {
+		t.Errorf("defaults not applied: %v, %v", s.Interval, s.Timeout)
 	}
-	if len(m.GetIPRanges(nil)) == 0 {
+	if len(s.GetIPRanges(nil)) == 0 {
 		t.Error("no ranges before the first fetch")
 	}
 }
@@ -86,9 +87,9 @@ func TestProvisionAppliesDefaultsAndServesFallback(t *testing.T) {
 func TestExtraRangesAreTrustedAlongsideCloudflare(t *testing.T) {
 	withoutNetwork(t)
 	cloudflare := *cloudflareRanges.Load()
-	m := provision(t, Source{Ranges: privateRanges})
+	s := provision(t, Source{Ranges: privateRanges})
 
-	got := m.GetIPRanges(nil)
+	got := s.GetIPRanges(nil)
 	for _, want := range []string{"10.0.0.0/8", "127.0.0.0/8", "::1/128"} {
 		if !slices.Contains(got, netip.MustParsePrefix(want)) {
 			t.Errorf("%s missing from %v", want, got)
@@ -116,12 +117,44 @@ func TestSourcesDoNotShareCombinedRanges(t *testing.T) {
 	}
 }
 
+func TestCombinedRangesFollowCloudflareUpdates(t *testing.T) {
+	withoutNetwork(t)
+	saved := cloudflareRanges.Load()
+	t.Cleanup(func() { cloudflareRanges.Store(saved) })
+
+	lan := provision(t, Source{Ranges: []string{"10.0.0.0/8"}})
+	first := lan.GetIPRanges(nil)
+	if again := lan.GetIPRanges(nil); &again[0] != &first[0] {
+		t.Error("combined ranges rebuilt although Cloudflare's did not change")
+	}
+
+	updated := []netip.Prefix{netip.MustParsePrefix("198.41.128.0/17")}
+	cloudflareRanges.Store(&updated)
+	want := []netip.Prefix{updated[0], netip.MustParsePrefix("10.0.0.0/8")}
+	if got := lan.GetIPRanges(nil); !slices.Equal(got, want) {
+		t.Errorf("got %v after a Cloudflare update, want %v", got, want)
+	}
+}
+
+func TestNextRetryDelayDoublesUpToInterval(t *testing.T) {
+	for _, tc := range []struct{ delay, want time.Duration }{
+		{30 * time.Second, time.Minute},
+		{20 * time.Minute, 40 * time.Minute},
+		{40 * time.Minute, time.Hour},
+		{time.Hour, time.Hour},
+	} {
+		if got := nextRetryDelay(tc.delay, time.Hour); got != tc.want {
+			t.Errorf("nextRetryDelay(%v, 1h) = %v, want %v", tc.delay, got, tc.want)
+		}
+	}
+}
+
 func TestProvisionRejectsInvalidRanges(t *testing.T) {
 	withoutNetwork(t)
 	for _, expr := range []string{"10.0.0.0/33", "nope", "10.0.0.0/8/8", ""} {
-		m := Source{Ranges: []string{expr}}
-		if err := m.Provision(caddy.Context{Context: context.Background()}); err == nil {
-			m.Cleanup()
+		s := Source{Ranges: []string{expr}}
+		if err := s.Provision(caddy.Context{Context: context.Background()}); err == nil {
+			s.Cleanup()
 			t.Errorf("accepted %q", expr)
 		}
 	}
@@ -201,15 +234,15 @@ func TestRefreshKeepsLastGoodList(t *testing.T) {
 	}
 }
 
-func provision(t *testing.T, m Source) *Source {
+func provision(t *testing.T, s Source) *Source {
 	t.Helper()
 	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
 	t.Cleanup(cancel)
-	if err := m.Provision(ctx); err != nil {
+	if err := s.Provision(ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { m.Cleanup() })
-	return &m
+	t.Cleanup(func() { s.Cleanup() })
+	return &s
 }
 
 func clientFor(srv *httptest.Server) *http.Client {
@@ -237,3 +270,17 @@ func withoutNetwork(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestReturnedRangesHaveNoSpareCapacity(t *testing.T) {
+	withoutNetwork(t)
+	saved := cloudflareRanges.Load()
+	t.Cleanup(func() { cloudflareRanges.Store(saved) })
+	withSpareCapacity := slices.Grow(slices.Clone(*saved), 8)
+	cloudflareRanges.Store(&withSpareCapacity)
+
+	for _, s := range []*Source{provision(t, Source{}), provision(t, Source{Ranges: []string{"10.0.0.0/8"}})} {
+		if got := s.GetIPRanges(nil); cap(got) != len(got) {
+			t.Errorf("cap %d > len %d: appending callers could overwrite shared ranges", cap(got), len(got))
+		}
+	}
+}

@@ -61,7 +61,7 @@ func releaseRefresher(sched schedule, logger *zap.Logger) {
 		return
 	}
 	r.removeLogger(logger)
-	if len(r.loggers) == 0 {
+	if r.unused() {
 		r.stop()
 		delete(refreshers, sched)
 	}
@@ -81,6 +81,10 @@ func (r *refresher) removeLogger(logger *zap.Logger) {
 	}
 }
 
+func (r *refresher) unused() bool {
+	return len(r.loggers) == 0
+}
+
 func (r *refresher) run(ctx context.Context) {
 	retryDelay := firstRetryDelay
 	for {
@@ -93,7 +97,7 @@ func (r *refresher) run(ctx context.Context) {
 			retryDelay = firstRetryDelay
 		default:
 			r.logger.Load().Warn("keeping previous Cloudflare IP ranges", zap.Error(err))
-			delay, retryDelay = retryDelay, min(2*retryDelay, r.interval)
+			delay, retryDelay = retryDelay, nextRetryDelay(retryDelay, r.interval)
 		}
 
 		select {
@@ -102,6 +106,10 @@ func (r *refresher) run(ctx context.Context) {
 		case <-time.After(delay):
 		}
 	}
+}
+
+func nextRetryDelay(delay, interval time.Duration) time.Duration {
+	return min(2*delay, interval)
 }
 
 func (r *refresher) refresh(ctx context.Context) error {

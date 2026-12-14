@@ -52,46 +52,52 @@ var (
 	)
 )
 
-func mustParsePrefixes(ss ...string) []netip.Prefix {
-	ps := make([]netip.Prefix, len(ss))
-	for i, s := range ss {
-		ps[i] = netip.MustParsePrefix(s)
+func NewClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return ps
 }
 
-func validate(p netip.Prefix, fam Family) error {
-	if err := checkFamilyAndWidth(p, fam); err != nil {
-		return err
-	}
-	return checkPublicUnicast(p)
-}
-
-func checkFamilyAndWidth(p netip.Prefix, fam Family) error {
-	addr := p.Addr()
-	switch {
-	case p != p.Masked():
-		return fmt.Errorf("%s has host bits set", p)
-	case fam == IPv4 && !addr.Is4(),
-		fam == IPv6 && (!addr.Is6() || addr.Is4In6()):
-		return fmt.Errorf("%s is not %s", p, fam)
-	case p.Bits() < minBits[fam]:
-		return fmt.Errorf("%s is broader than /%d", p, minBits[fam])
-	}
-	return nil
-}
-
-func checkPublicUnicast(p netip.Prefix) error {
-	addr := p.Addr()
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() || (addr.Is6() && !globalUnicastV6.Contains(addr)) {
-		return fmt.Errorf("%s is not public unicast", p)
-	}
-	for _, sp := range specialPurpose {
-		if sp.Overlaps(p) {
-			return fmt.Errorf("%s overlaps special-purpose range %s", p, sp)
+func FetchAll(ctx context.Context, client *http.Client) ([]netip.Prefix, error) {
+	var all []netip.Prefix
+	for _, list := range Lists {
+		prefixes, err := list.Fetch(ctx, client)
+		if err != nil {
+			return nil, err
 		}
+		all = append(all, prefixes...)
 	}
-	return nil
+	return all, nil
+}
+
+func (l List) Fetch(ctx context.Context, client *http.Client) ([]netip.Prefix, error) {
+	prefixes, err := l.fetch(ctx, client)
+	if err != nil {
+		return nil, fmt.Errorf("fetching %s list: %w", l.Family, err)
+	}
+	return prefixes, nil
+}
+
+func (l List) fetch(ctx context.Context, client *http.Client) ([]netip.Prefix, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status %s", resp.Status)
+	}
+	contentType := resp.Header.Get("Content-Type")
+	if mediaType, _, _ := mime.ParseMediaType(contentType); mediaType != "text/plain" {
+		return nil, fmt.Errorf("unexpected content type %q", contentType)
+	}
+	return parse(resp.Body, l.Family)
 }
 
 func parse(r io.Reader, fam Family) ([]netip.Prefix, error) {
@@ -125,58 +131,41 @@ func parse(r io.Reader, fam Family) ([]netip.Prefix, error) {
 
 func parseEntry(entry string, fam Family) (netip.Prefix, error) {
 	p, err := netip.ParsePrefix(entry)
-	if err != nil {
+	switch {
+	case err != nil:
+		return netip.Prefix{}, err
+	case p != p.Masked():
+		return netip.Prefix{}, fmt.Errorf("%s has host bits set", p)
+	}
+	if err := checkFamilyAndWidth(p, fam); err != nil {
 		return netip.Prefix{}, err
 	}
-	return p, validate(p, fam)
+	return p, checkPublicUnicast(p)
 }
 
-func NewClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout:       timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+func checkFamilyAndWidth(p netip.Prefix, fam Family) error {
+	addr := p.Addr()
+	switch {
+	case fam == IPv4 && !addr.Is4(),
+		fam == IPv6 && (!addr.Is6() || addr.Is4In6()):
+		return fmt.Errorf("%s is not %s", p, fam)
+	case p.Bits() < minBits[fam]:
+		return fmt.Errorf("%s is broader than /%d", p, minBits[fam])
 	}
+	return nil
 }
 
-func (l List) Fetch(ctx context.Context, client *http.Client) ([]netip.Prefix, error) {
-	prefixes, err := l.fetch(ctx, client)
-	if err != nil {
-		return nil, fmt.Errorf("fetching %s list: %w", l.Family, err)
+func checkPublicUnicast(p netip.Prefix) error {
+	addr := p.Addr()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || (addr.Is6() && !globalUnicastV6.Contains(addr)) {
+		return fmt.Errorf("%s is not public unicast", p)
 	}
-	return prefixes, nil
-}
-
-func (l List) fetch(ctx context.Context, client *http.Client) ([]netip.Prefix, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.URL, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status %s", resp.Status)
-	}
-	contentType := resp.Header.Get("Content-Type")
-	if mediaType, _, _ := mime.ParseMediaType(contentType); mediaType != "text/plain" {
-		return nil, fmt.Errorf("unexpected content type %q", contentType)
-	}
-	return parse(resp.Body, l.Family)
-}
-
-func FetchAll(ctx context.Context, client *http.Client) ([]netip.Prefix, error) {
-	var all []netip.Prefix
-	for _, list := range Lists {
-		prefixes, err := list.Fetch(ctx, client)
-		if err != nil {
-			return nil, err
+	for _, sp := range specialPurpose {
+		if sp.Overlaps(p) {
+			return fmt.Errorf("%s overlaps special-purpose range %s", p, sp)
 		}
-		all = append(all, prefixes...)
 	}
-	return all, nil
+	return nil
 }
 
 func Format(prefixes []netip.Prefix) []byte {
@@ -185,4 +174,12 @@ func Format(prefixes []netip.Prefix) []byte {
 		fmt.Fprintln(&b, p)
 	}
 	return b.Bytes()
+}
+
+func mustParsePrefixes(ss ...string) []netip.Prefix {
+	ps := make([]netip.Prefix, len(ss))
+	for i, s := range ss {
+		ps[i] = netip.MustParsePrefix(s)
+	}
+	return ps
 }
