@@ -81,6 +81,7 @@ jobs:
           BUMP: ${{ inputs.bump }}
         run: |
           last=$(git tag --list 'v*.*.*' --sort=-v:refname | head -n1)
+          [[ -z $last || $last =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected latest tag $last"; exit 1; }
           if [ -z "$last" ]; then
             next=v0.1.0
           elif [ "$GITHUB_EVENT_NAME" = push ] && git diff --quiet "$last" -- go.mod go.sum src ':!*_test.go' ':!src/cmd'; then

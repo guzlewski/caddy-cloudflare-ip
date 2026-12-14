@@ -10,8 +10,18 @@ pass() { echo "   ok    $*"; }
 fail() { echo "   FAIL  $*" >&2; exit 1; }
 
 caddyfile() {
-  printf '{\n\tadmin off\n\tservers {\n\t\ttrusted_proxies %b\n\t\tclient_ip_headers CF-Connecting-IP\n\t}\n}\nhttp://127.0.0.1:8080 {\n\trespond {client_ip}\n}\n' \
-    "$1" > "$WORKDIR/Caddyfile"
+  cat > "$WORKDIR/Caddyfile" <<EOF
+{
+	admin off
+	servers {
+		trusted_proxies $(printf '%b' "$1")
+		client_ip_headers CF-Connecting-IP
+	}
+}
+http://127.0.0.1:8080 {
+	respond {client_ip}
+}
+EOF
 }
 
 expect_valid() {
@@ -29,6 +39,11 @@ expect_invalid() {
   pass "invalid  $1"
 }
 
+adapted() {
+  caddyfile "$1"
+  "$CADDY" adapt --adapter caddyfile --config "$WORKDIR/Caddyfile" 2>/dev/null
+}
+
 expect_client_ip() {
   caddyfile "$2"
   "$CADDY" run --adapter caddyfile --config "$WORKDIR/Caddyfile" >"$WORKDIR/log" 2>&1 &
@@ -43,24 +58,20 @@ expect_client_ip() {
 grep -qFx http.ip_sources.cloudflare <<< "$("$CADDY" list-modules)" || fail "module not registered"
 pass "module registered"
 
-adapted() {
-  caddyfile "$1"
-  "$CADDY" adapt --adapter caddyfile --config "$WORKDIR/Caddyfile" 2>/dev/null
-}
 grep -qF '"trusted_proxies":{"interval":43200000000000,"source":"cloudflare","timeout":15000000000}' \
-  <<< "$(adapted 'cloudflare {\n\t\t\tinterval 12h\n\t\t\ttimeout 15s\n\t\t}')" || fail "adapted JSON"
+  <<< "$(adapted 'cloudflare {\ninterval 12h\ntimeout 15s\n}')" || fail "adapted JSON"
 grep -qF '"trusted_proxies":{"ranges":["192.168.0.0/16","172.16.0.0/12","10.0.0.0/8","127.0.0.1/8","fd00::/8","::1"],"source":"cloudflare"}' \
   <<< "$(adapted 'cloudflare private_ranges')" || fail "adapted JSON with private_ranges"
 pass "adapts to JSON"
 
 expect_valid   "defaults"             'cloudflare'
-expect_valid   "interval and timeout" 'cloudflare {\n\t\t\tinterval 12h\n\t\t\ttimeout 15s\n\t\t}'
+expect_valid   "interval and timeout" 'cloudflare {\ninterval 12h\ntimeout 15s\n}'
 expect_valid   "private ranges"       'cloudflare private_ranges 198.51.100.7'
-expect_invalid "interval too short"   'cloudflare {\n\t\t\tinterval 10s\n\t\t}'                   'below the minimum'
-expect_invalid "timeout too long"     'cloudflare {\n\t\t\ttimeout 10m\n\t\t}'                    'exceeds the maximum'
-expect_invalid "timeout > interval"   'cloudflare {\n\t\t\tinterval 1m\n\t\t\ttimeout 2m\n\t\t}' 'exceeds interval'
-expect_invalid "unknown option"       'cloudflare {\n\t\t\turl https://example.com\n\t\t}'        'unrecognized'
-expect_invalid "invalid range"        'cloudflare 10.0.0.0/33'                                    'invalid range'
+expect_invalid "interval too short"   'cloudflare {\ninterval 10s\n}'               'below the minimum'
+expect_invalid "timeout too long"     'cloudflare {\ntimeout 10m\n}'                'exceeds the maximum'
+expect_invalid "timeout > interval"   'cloudflare {\ninterval 1m\ntimeout 2m\n}'    'exceeds interval'
+expect_invalid "unknown option"       'cloudflare {\nurl https://example.com\n}'    'unrecognized'
+expect_invalid "invalid range"        'cloudflare 10.0.0.0/33'                      'invalid range'
 
 expect_client_ip "loopback not trusted by default"    'cloudflare'                '127.0.0.1'
 expect_client_ip "loopback trusted via private_ranges" 'cloudflare private_ranges' '203.0.113.7'

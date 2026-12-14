@@ -41,8 +41,14 @@ type Source struct {
 	Ranges   []string       `json:"ranges,omitempty"`
 
 	extraRanges []netip.Prefix
+	combined    *atomic.Pointer[combinedRanges]
 	schedule    schedule
 	logger      *zap.Logger
+}
+
+type combinedRanges struct {
+	cloudflare *[]netip.Prefix
+	all        []netip.Prefix
 }
 
 func (Source) CaddyModule() caddy.ModuleInfo {
@@ -68,6 +74,7 @@ func (s *Source) Provision(ctx caddy.Context) error {
 	}
 
 	s.extraRanges = extraRanges
+	s.combined = new(atomic.Pointer[combinedRanges])
 	s.schedule = schedule{interval: time.Duration(s.Interval), timeout: time.Duration(s.Timeout)}
 	s.logger = ctx.Logger()
 	acquireRefresher(s.schedule, s.logger)
@@ -96,35 +103,16 @@ func (s *Source) Cleanup() error {
 }
 
 func (s *Source) GetIPRanges(*http.Request) []netip.Prefix {
-	cloudflare := *cloudflareRanges.Load()
+	cloudflare := cloudflareRanges.Load()
 	if len(s.extraRanges) == 0 {
-		return cloudflare
+		return slices.Clip(*cloudflare)
 	}
-	return slices.Concat(cloudflare, s.extraRanges)
-}
-
-func parseRanges(exprs []string) ([]netip.Prefix, error) {
-	prefixes := make([]netip.Prefix, len(exprs))
-	for i, expr := range exprs {
-		prefix, err := parseRange(expr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid range %q: %w", expr, err)
-		}
-		prefixes[i] = prefix
+	if c := s.combined.Load(); c != nil && c.cloudflare == cloudflare {
+		return c.all
 	}
-	return prefixes, nil
-}
-
-func parseRange(expr string) (netip.Prefix, error) {
-	if strings.Contains(expr, "/") {
-		prefix, err := netip.ParsePrefix(expr)
-		return prefix.Masked(), err
-	}
-	addr, err := netip.ParseAddr(expr)
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	return netip.PrefixFrom(addr, addr.BitLen()), nil
+	c := &combinedRanges{cloudflare, slices.Clip(slices.Concat(*cloudflare, s.extraRanges))}
+	s.combined.Store(c)
+	return c.all
 }
 
 func (s *Source) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
@@ -166,3 +154,27 @@ var (
 	_ caddy.CleanerUpper    = (*Source)(nil)
 	_ caddyfile.Unmarshaler = (*Source)(nil)
 )
+
+func parseRanges(exprs []string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, len(exprs))
+	for i, expr := range exprs {
+		prefix, err := parseRange(expr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid range %q: %w", expr, err)
+		}
+		prefixes[i] = prefix
+	}
+	return prefixes, nil
+}
+
+func parseRange(expr string) (netip.Prefix, error) {
+	if strings.Contains(expr, "/") {
+		prefix, err := netip.ParsePrefix(expr)
+		return prefix.Masked(), err
+	}
+	addr, err := netip.ParseAddr(expr)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}

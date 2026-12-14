@@ -23,6 +23,9 @@ xcaddy build --with github.com/guzlewski/caddy-cloudflare-ip/src
 }
 ```
 
+Keep `client_ip_headers CF-Connecting-IP`: without it Caddy reads `X-Forwarded-For`, which Cloudflare appends to, so
+its first entry is whatever the client sent.
+
 | Option     | Default | Bounds                    |
 |------------|---------|---------------------------|
 | `interval` | `1h`    | ≥ `1m`                    |
@@ -54,8 +57,8 @@ These come from your config, so they are trusted as written; only the downloaded
 ## Updates
 
 - Renovate updates dependencies and automerges non-major updates once CI passes.
-- Every change to `go.mod`, `go.sum` or `src/` merged to `master` is released as the next patch version. Run the CI
-  workflow manually for a minor or major release.
+- Every change to `go.mod`, `go.sum` or `src/` (except tests and `src/cmd`) merged to `master` is released as the
+  next patch version. Run the CI workflow manually for a minor or major release.
 - Weekly, a workflow opens a pull request when Cloudflare's lists change. It is never merged automatically.
 
 Consumers building with xcaddy get updates from Renovate through
