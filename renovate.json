@@ -4,6 +4,7 @@
   "assignees": ["guzlewski"],
   "assignAutomerge": true,
   "postUpdateOptions": ["gomodTidy", "gomodUpdateImportPaths"],
+  "semanticCommits": "disabled",
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "automerge": true
@@ -15,6 +16,7 @@
       "automerge": true
     },
     {
+      "description": "Keep the go directive at the minimum supported version",
       "matchDatasources": ["golang-version"],
       "enabled": false
     }

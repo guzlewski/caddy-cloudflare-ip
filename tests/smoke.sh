@@ -75,3 +75,5 @@ expect_invalid "invalid range"        'cloudflare 10.0.0.0/33'                  
 
 expect_client_ip "loopback not trusted by default"    'cloudflare'                '127.0.0.1'
 expect_client_ip "loopback trusted via private_ranges" 'cloudflare private_ranges' '203.0.113.7'
+
+printf '\nAll smoke tests passed for %s.\n' "$CADDY"
