@@ -102,10 +102,7 @@ func TestExtraRangesAreTrustedAlongsideCloudflare(t *testing.T) {
 
 func TestSourcesDoNotShareCombinedRanges(t *testing.T) {
 	withoutNetwork(t)
-	saved := cloudflareRanges.Load()
-	t.Cleanup(func() { cloudflareRanges.Store(saved) })
-	withSpareCapacity := slices.Grow(slices.Clone(*saved), 8)
-	cloudflareRanges.Store(&withSpareCapacity)
+	setCloudflareRanges(t, slices.Grow(slices.Clone(*cloudflareRanges.Load()), 8))
 
 	lan := provision(t, Source{Ranges: []string{"10.0.0.0/8"}})
 	home := provision(t, Source{Ranges: []string{"192.168.0.0/16"}})
@@ -119,9 +116,6 @@ func TestSourcesDoNotShareCombinedRanges(t *testing.T) {
 
 func TestCombinedRangesFollowCloudflareUpdates(t *testing.T) {
 	withoutNetwork(t)
-	saved := cloudflareRanges.Load()
-	t.Cleanup(func() { cloudflareRanges.Store(saved) })
-
 	lan := provision(t, Source{Ranges: []string{"10.0.0.0/8"}})
 	first := lan.GetIPRanges(nil)
 	if again := lan.GetIPRanges(nil); &again[0] != &first[0] {
@@ -129,7 +123,7 @@ func TestCombinedRangesFollowCloudflareUpdates(t *testing.T) {
 	}
 
 	updated := []netip.Prefix{netip.MustParsePrefix("198.41.128.0/17")}
-	cloudflareRanges.Store(&updated)
+	setCloudflareRanges(t, updated)
 	want := []netip.Prefix{updated[0], netip.MustParsePrefix("10.0.0.0/8")}
 	if got := lan.GetIPRanges(nil); !slices.Equal(got, want) {
 		t.Errorf("got %v after a Cloudflare update, want %v", got, want)
@@ -154,7 +148,7 @@ func TestProvisionRejectsInvalidRanges(t *testing.T) {
 	for _, expr := range []string{"10.0.0.0/33", "nope", "10.0.0.0/8/8", ""} {
 		s := Source{Ranges: []string{expr}}
 		if err := s.Provision(caddy.Context{Context: context.Background()}); err == nil {
-			s.Cleanup()
+			_ = s.Cleanup()
 			t.Errorf("accepted %q", expr)
 		}
 	}
@@ -169,12 +163,12 @@ func TestInstancesShareOneRefresherPerSchedule(t *testing.T) {
 	if len(refreshers) != 2 || len(refreshers[first.schedule].loggers) != 2 {
 		t.Fatalf("refreshers = %v", refreshers)
 	}
-	first.Cleanup()
+	_ = first.Cleanup()
 	if users := len(refreshers[second.schedule].loggers); users != 1 {
 		t.Errorf("users after one cleanup = %d", users)
 	}
-	second.Cleanup()
-	other.Cleanup()
+	_ = second.Cleanup()
+	_ = other.Cleanup()
 	if len(refreshers) != 0 {
 		t.Errorf("refreshers left running: %v", refreshers)
 	}
@@ -203,17 +197,15 @@ func TestRefreshKeepsLastGoodList(t *testing.T) {
 		w.Header().Set("Content-Type", "text/plain")
 		switch {
 		case serveMalicious.Load():
-			fmt.Fprintln(w, "0.0.0.0/0")
+			_, _ = fmt.Fprintln(w, "0.0.0.0/0")
 		case r.URL.Path == "/ips-v4":
-			fmt.Fprintln(w, "104.16.0.0/13")
+			_, _ = fmt.Fprintln(w, "104.16.0.0/13")
 		default:
-			fmt.Fprintln(w, "2606:4700::/32")
+			_, _ = fmt.Fprintln(w, "2606:4700::/32")
 		}
 	}))
 	defer srv.Close()
-
-	saved := cloudflareRanges.Load()
-	t.Cleanup(func() { cloudflareRanges.Store(saved) })
+	keepCloudflareRanges(t)
 
 	r := &refresher{schedule: schedule{timeout: 5 * time.Second}, client: clientFor(srv)}
 	r.logger.Store(zap.NewNop())
@@ -234,6 +226,17 @@ func TestRefreshKeepsLastGoodList(t *testing.T) {
 	}
 }
 
+func TestReturnedRangesHaveNoSpareCapacity(t *testing.T) {
+	withoutNetwork(t)
+	setCloudflareRanges(t, slices.Grow(slices.Clone(*cloudflareRanges.Load()), 8))
+
+	for _, s := range []*Source{provision(t, Source{}), provision(t, Source{Ranges: []string{"10.0.0.0/8"}})} {
+		if got := s.GetIPRanges(nil); cap(got) != len(got) {
+			t.Errorf("cap %d > len %d: appending callers could overwrite shared ranges", cap(got), len(got))
+		}
+	}
+}
+
 func provision(t *testing.T, s Source) *Source {
 	t.Helper()
 	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
@@ -241,8 +244,20 @@ func provision(t *testing.T, s Source) *Source {
 	if err := s.Provision(ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Cleanup() })
+	t.Cleanup(func() { _ = s.Cleanup() })
 	return &s
+}
+
+func keepCloudflareRanges(t *testing.T) {
+	t.Helper()
+	saved := cloudflareRanges.Load()
+	t.Cleanup(func() { cloudflareRanges.Store(saved) })
+}
+
+func setCloudflareRanges(t *testing.T, prefixes []netip.Prefix) {
+	t.Helper()
+	keepCloudflareRanges(t)
+	cloudflareRanges.Store(&prefixes)
 }
 
 func clientFor(srv *httptest.Server) *http.Client {
@@ -270,17 +285,3 @@ func withoutNetwork(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestReturnedRangesHaveNoSpareCapacity(t *testing.T) {
-	withoutNetwork(t)
-	saved := cloudflareRanges.Load()
-	t.Cleanup(func() { cloudflareRanges.Store(saved) })
-	withSpareCapacity := slices.Grow(slices.Clone(*saved), 8)
-	cloudflareRanges.Store(&withSpareCapacity)
-
-	for _, s := range []*Source{provision(t, Source{}), provision(t, Source{Ranges: []string{"10.0.0.0/8"}})} {
-		if got := s.GetIPRanges(nil); cap(got) != len(got) {
-			t.Errorf("cap %d > len %d: appending callers could overwrite shared ranges", cap(got), len(got))
-		}
-	}
-}

@@ -1,3 +1,4 @@
+// Package ranges downloads and validates Cloudflare's IP ranges, and embeds a snapshot of them.
 package ranges
 
 import (
@@ -88,7 +89,7 @@ func (l List) fetch(ctx context.Context, client *http.Client) ([]netip.Prefix, e
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %s", resp.Status)

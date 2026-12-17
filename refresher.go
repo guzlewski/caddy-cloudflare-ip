@@ -10,7 +10,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/guzlewski/caddy-cloudflare-ip/src/internal/ranges"
+	"github.com/guzlewski/caddy-cloudflare-ip/internal/ranges"
 )
 
 const firstRetryDelay = 30 * time.Second
@@ -61,7 +61,7 @@ func releaseRefresher(sched schedule, logger *zap.Logger) {
 		return
 	}
 	r.removeLogger(logger)
-	if r.unused() {
+	if len(r.loggers) == 0 {
 		r.stop()
 		delete(refreshers, sched)
 	}
@@ -79,10 +79,6 @@ func (r *refresher) removeLogger(logger *zap.Logger) {
 	if len(r.loggers) > 0 {
 		r.logger.Store(r.loggers[len(r.loggers)-1])
 	}
-}
-
-func (r *refresher) unused() bool {
-	return len(r.loggers) == 0
 }
 
 func (r *refresher) run(ctx context.Context) {

@@ -10,7 +10,7 @@ permissions: {}
 env:
   BRANCH: update-cloudflare-ranges
   TITLE: "fix: update Cloudflare fallback IP ranges"
-  SNAPSHOT_DIR: src/internal/ranges/data
+  SNAPSHOT_DIR: internal/ranges/data
 
 jobs:
   snapshot:
@@ -28,8 +28,8 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - run: go run ./src/cmd/update-ranges
-      - run: go test ./src/internal/ranges
+      - run: go run ./cmd/update-ranges
+      - run: go test ./internal/ranges
       - id: diff
         run: git diff --quiet -- "$SNAPSHOT_DIR" || echo "changed=true" >> "$GITHUB_OUTPUT"
 
