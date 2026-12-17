@@ -9,7 +9,7 @@ permissions: {}
 
 env:
   BRANCH: update-cloudflare-ranges
-  TITLE: "fix: update Cloudflare fallback IP ranges"
+  TITLE: Update Cloudflare fallback IP ranges
   SNAPSHOT_DIR: internal/ranges/data
 
 jobs:

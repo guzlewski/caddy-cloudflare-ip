@@ -86,7 +86,7 @@ In a JSON configuration, set the source in `trusted_proxies` of a server in `app
 
 `private_ranges` works only in a Caddyfile. In JSON, list the ranges in `ranges`.
 
-## Hardening
+## Security
 
 `trusted_proxies` decides who may set the client IP, so the module treats the downloaded lists as untrusted:
 
