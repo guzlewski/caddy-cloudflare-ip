@@ -136,8 +136,8 @@ tests/smoke.sh ./caddy
 
 To refresh the embedded snapshot, run `go run ./cmd/update-ranges`.
 
-Renovate keeps the dependencies up to date. It merges updates other than major ones automatically, 3 days after
-their release, once CI passes. For a minor or major release, run the CI workflow manually and choose the part of
+Renovate keeps the dependencies up to date. After CI passes, it merges updates other than major ones
+automatically, 3 days after their release, and security fixes without waiting. For a minor or major release, run the CI workflow manually and choose the part of
 the version to increase.
 
 ## License
