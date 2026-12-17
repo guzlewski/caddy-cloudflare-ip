@@ -11,6 +11,7 @@
   "packageRules": [
     {
       "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "minimumReleaseAge": "3 days",
       "automerge": true
     },
     {

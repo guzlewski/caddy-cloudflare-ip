@@ -77,7 +77,7 @@ func TestSnapshotIsValidAndCanonical(t *testing.T) {
 			t.Fatal(err)
 		}
 		if data, _ := list.snapshotData(); !bytes.Equal(Format(prefixes), data) {
-			t.Errorf("%s is not canonical; run go run ./src/cmd/update-ranges", list.File)
+			t.Errorf("%s is not canonical; run go run ./cmd/update-ranges", list.File)
 		}
 	}
 }
@@ -93,7 +93,7 @@ func TestFetch(t *testing.T) {
 		case "/404":
 			w.WriteHeader(http.StatusNotFound)
 		}
-		fmt.Fprintln(w, "104.16.0.0/13")
+		_, _ = fmt.Fprintln(w, "104.16.0.0/13")
 	}))
 	defer srv.Close()
 	trustingClient := NewClient(5 * time.Second)

@@ -1,3 +1,4 @@
+// Package cloudflareip is a Caddy module that supplies Cloudflare's IP ranges to trusted_proxies.
 package cloudflareip
 
 import (
@@ -14,7 +15,7 @@ import (
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"go.uber.org/zap"
 
-	"github.com/guzlewski/caddy-cloudflare-ip/src/internal/ranges"
+	"github.com/guzlewski/caddy-cloudflare-ip/internal/ranges"
 )
 
 const (
@@ -147,14 +148,6 @@ func (s *Source) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 	return nil
 }
 
-var (
-	_ caddy.Module          = (*Source)(nil)
-	_ caddy.Provisioner     = (*Source)(nil)
-	_ caddy.Validator       = (*Source)(nil)
-	_ caddy.CleanerUpper    = (*Source)(nil)
-	_ caddyfile.Unmarshaler = (*Source)(nil)
-)
-
 func parseRanges(exprs []string) ([]netip.Prefix, error) {
 	prefixes := make([]netip.Prefix, len(exprs))
 	for i, expr := range exprs {
@@ -178,3 +171,11 @@ func parseRange(expr string) (netip.Prefix, error) {
 	}
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
+
+var (
+	_ caddy.Module          = (*Source)(nil)
+	_ caddy.Provisioner     = (*Source)(nil)
+	_ caddy.Validator       = (*Source)(nil)
+	_ caddy.CleanerUpper    = (*Source)(nil)
+	_ caddyfile.Unmarshaler = (*Source)(nil)
+)

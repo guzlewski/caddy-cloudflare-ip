@@ -19,6 +19,10 @@ concurrency:
 env:
   # renovate: datasource=go depName=github.com/caddyserver/xcaddy
   XCADDY_VERSION: v0.4.7
+  # renovate: datasource=go depName=golang.org/x/vuln
+  GOVULNCHECK_VERSION: v1.11.0
+  # renovate: datasource=github-releases depName=golangci/golangci-lint
+  GOLANGCI_LINT_VERSION: v2.16.0
 
 jobs:
   test:
@@ -41,6 +45,24 @@ jobs:
           cache: false
       - run: go test -race ./...
 
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+      - run: go mod tidy -diff
+      - run: go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" ./...
+
   build:
     runs-on: ubuntu-latest
     permissions:
@@ -53,19 +75,16 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: test -z "$(gofmt -l .)"
-      - run: go mod tidy -diff
-      - run: go vet ./...
 
       - name: Build Caddy with the plugin
         run: |
           go install "github.com/caddyserver/xcaddy/cmd/xcaddy@$XCADDY_VERSION"
           xcaddy build "$(go list -m -f '{{.Version}}' github.com/caddyserver/caddy/v2)" \
-            --output "$RUNNER_TEMP/caddy" --with "$(go list -m)/src" --replace "$(go list -m)=."
+            --output "$RUNNER_TEMP/caddy" --with "$(go list -m)" --replace "$(go list -m)=."
       - run: tests/smoke.sh "$RUNNER_TEMP/caddy"
 
   release:
-    needs: [test, build]
+    needs: [test, lint, build]
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
@@ -84,7 +103,7 @@ jobs:
           [[ -z $last || $last =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected latest tag $last"; exit 1; }
           if [ -z "$last" ]; then
             next=v0.1.0
-          elif [ "$GITHUB_EVENT_NAME" = push ] && git diff --quiet "$last" -- go.mod go.sum src ':!*_test.go' ':!src/cmd'; then
+          elif [ "$GITHUB_EVENT_NAME" = push ] && git diff --quiet "$last" -- go.mod go.sum ':(glob)*.go' internal ':!*_test.go'; then
             exit 0
           else
             IFS=. read -r major minor patch <<< "${last#v}"
