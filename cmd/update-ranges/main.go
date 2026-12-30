@@ -1,10 +1,10 @@
-// Update-ranges refreshes the embedded snapshot of Cloudflare's IP ranges.
+// Update-ranges refreshes the embedded snapshot of Cloudflare's IP ranges. Run it in the root of the repository.
 package main
 
 import (
 	"context"
 	"log"
-	"net/netip"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -12,23 +12,37 @@ import (
 	"github.com/guzlewski/caddy-cloudflare-ip/internal/ranges"
 )
 
-const snapshotDir = "internal/ranges/data"
+const (
+	snapshotDir = "internal/ranges/data"
+	timeout     = 30 * time.Second
+)
 
 func main() {
-	client := ranges.NewClient(30 * time.Second)
-	fetched := make([][]netip.Prefix, len(ranges.Lists))
-	for i, list := range ranges.Lists {
-		prefixes, err := list.Fetch(context.Background(), client)
+	if err := update(context.Background(), newClient(), snapshotDir); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func newClient() *http.Client {
+	client := ranges.NewClient()
+	client.Timeout = timeout
+	return client
+}
+
+// update writes the snapshots only once all lists are downloaded and valid.
+func update(ctx context.Context, client *http.Client, dir string) error {
+	snapshots := map[string][]byte{}
+	for _, list := range ranges.Lists {
+		prefixes, err := list.Fetch(ctx, client)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
-		fetched[i] = prefixes
+		snapshots[list.File] = ranges.Format(prefixes)
 	}
-	for i, prefixes := range fetched {
-		path := filepath.Join(snapshotDir, ranges.Lists[i].File)
-		if err := os.WriteFile(path, ranges.Format(prefixes), 0o644); err != nil { //nolint:gosec // G306: the snapshot is checked into the repository
-			log.Fatal(err)
+	for file, data := range snapshots {
+		if err := os.WriteFile(filepath.Join(dir, file), data, 0o644); err != nil { //nolint:gosec // G306: the snapshot is checked into the repository
+			return err
 		}
-		log.Printf("%s: %d prefixes", path, len(prefixes))
 	}
+	return nil
 }

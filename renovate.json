@@ -7,6 +7,7 @@
   "semanticCommits": "disabled",
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
+    "enabled": true,
     "automerge": true
   },
   "packageRules": [
@@ -16,8 +17,8 @@
       "automerge": true
     },
     {
-      "description": "Keep the go directive at the minimum supported version",
-      "matchDatasources": ["golang-version"],
+      "description": "Update go.mod only for security fixes. Its versions are minimums: xcaddy refuses to build an older Caddy with the module, and Caddy's builder images can't download a newer Go",
+      "matchManagers": ["gomod"],
       "enabled": false
     }
   ]

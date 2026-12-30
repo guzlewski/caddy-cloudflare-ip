@@ -1,131 +1,121 @@
 # caddy-cloudflare-ip
 
-caddy-cloudflare-ip is a Caddy module for servers behind Cloudflare. It supplies
-[Cloudflare's IP ranges](https://www.cloudflare.com/ips/) to
-[`trusted_proxies`](https://caddyserver.com/docs/caddyfile/options#trusted-proxies), so Caddy logs and matches the
-real client IP instead of Cloudflare's. It treats the downloaded lists as untrusted, and it can trust your own
-ranges alongside Cloudflare's.
+caddy-cloudflare-ip is a [Caddy](https://caddyserver.com) module for servers behind Cloudflare. It tells Caddy which
+connections come from [Cloudflare's IP ranges](https://www.cloudflare.com/ips/), so that Caddy logs and matches your
+visitors' IP addresses instead of Cloudflare's.
 
-It's a drop-in replacement for [WeidiDeng/caddy-cloudflare-ip](https://github.com/WeidiDeng/caddy-cloudflare-ip),
-with the same Caddyfile syntax and JSON fields. Both register the module ID `http.ip_sources.cloudflare`, so build
-Caddy with only one of them.
+It downloads the ranges every hour, checks them before it trusts them, and has a built-in copy for when Cloudflare
+can't be reached.
 
 ## Install
 
-1. Build Caddy with the module:
+Build Caddy v2.11.9 or later with the module, using [xcaddy](https://github.com/caddyserver/xcaddy):
 
-   ```sh
-   xcaddy build --with github.com/guzlewski/caddy-cloudflare-ip
-   ```
+```sh
+xcaddy build --with github.com/guzlewski/caddy-cloudflare-ip
+```
 
-2. Confirm that the build includes the module:
-
-   ```sh
-   ./caddy list-modules | grep cloudflare
-   ```
-
-   The output is `http.ip_sources.cloudflare`.
-
-Versions up to `v0.1.2` are imported as `github.com/guzlewski/caddy-cloudflare-ip/src`.
+To confirm that it's included, run `./caddy list-modules | grep cloudflare`. The output is
+`http.ip_sources.cloudflare`. [WeidiDeng/caddy-cloudflare-ip](https://github.com/WeidiDeng/caddy-cloudflare-ip) uses
+the same name, so build Caddy with only one of the two.
 
 ## Configure
 
-Add the source to the global options of your Caddyfile:
+Add this to the global options of your Caddyfile:
 
 ```caddyfile
 {
 	servers {
-		trusted_proxies cloudflare {
-			interval 12h
-			timeout 15s
-		}
+		trusted_proxies cloudflare
 		client_ip_headers CF-Connecting-IP
 	}
 }
 ```
 
-Keep `client_ip_headers CF-Connecting-IP`. Without it, Caddy reads `X-Forwarded-For`, which Cloudflare appends
-to, so its first entry is whatever the client sent.
-
-The source has the following options:
-
-| Option | Description | Default | Allowed values |
-|---|---|---|---|
-| `interval` | Time between downloads of the lists. | `1h` | At least `1m`. |
-| `timeout` | Time limit for downloading both lists. | `30s` | More than `0`, at most `5m`, and at most `interval`. |
+Don't leave out `client_ip_headers CF-Connecting-IP`. Without it, Caddy takes the first address in `X-Forwarded-For`,
+and visitors can put any address there.
 
 ### Trust other proxies too
 
-To trust other proxies as well, list them after `cloudflare`, as with Caddy's `static` source:
+List them after `cloudflare`:
 
 ```caddyfile
-trusted_proxies cloudflare private_ranges 198.51.100.7 {
-	interval 12h
-}
+trusted_proxies cloudflare private_ranges 198.51.100.7 2001:db8::/32
 ```
 
-- `private_ranges` adds Caddy's private ranges: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
-  `127.0.0.0/8`, `fd00::/8`, and `::1`.
-- A CIDR or an IP address adds itself.
+`private_ranges` stands for the same private ranges as in Caddy's own `static` source. Your ranges are trusted as you
+write them. Only the downloaded ones are checked.
 
-These ranges come from your configuration, so the module trusts them as written and validates only the downloaded
-lists.
+Caddy then also believes the `CF-Connecting-IP` header from these addresses. So your other proxies must remove it from
+requests that don't come from Cloudflare. Otherwise, their visitors can choose their own IP address.
 
 ### Use JSON
 
-In a JSON configuration, set the source in `trusted_proxies` of a server in `apps.http.servers`:
+Add both settings to your server in `apps.http.servers`:
 
 ```json
 "trusted_proxies": {
 	"source": "cloudflare",
-	"interval": "12h",
-	"timeout": "15s",
 	"ranges": ["10.0.0.0/8", "198.51.100.7"]
-}
+},
+"client_ip_headers": ["CF-Connecting-IP"]
 ```
 
-`private_ranges` works only in a Caddyfile. In JSON, list the ranges in `ranges`.
+`ranges` is optional, and trusts other proxies too. `private_ranges` works only in a Caddyfile, so list the ranges
+themselves. As in a Caddyfile, don't leave out `client_ip_headers`.
+
+## Logs
+
+The messages come from the logger `http.ip_sources.cloudflare`:
+
+| Level | Message | Meaning |
+| --- | --- | --- |
+| `info` | `Cloudflare IP ranges are up to date` | The first download after a start or a failure worked, and changed nothing. |
+| `info` | `Cloudflare IP ranges updated` | The ranges changed. `ranges` has all of Cloudflare's ranges that are trusted now. |
+| `warn` | `keeping the last good Cloudflare IP ranges` | A download failed, or a list wasn't valid. `error` says why, and `retry_in` is the number of seconds until the next try. |
+
+A warning now and then is harmless. If they don't stop, check that Caddy can reach `https://www.cloudflare.com`. If it
+needs a proxy for that, set `HTTPS_PROXY` in its environment.
 
 ## Security
 
-`trusted_proxies` decides who may set the client IP, so the module treats the downloaded lists as untrusted:
+Whoever is in the trusted ranges can tell Caddy any client IP. That's why the module rejects a downloaded list if any
+range in it is:
 
-- It accepts a list only if every entry is a canonical CIDR of the right family and public unicast, doesn't
-  overlap any special-purpose range (for example private, loopback, CGNAT, link-local, multicast, or
-  documentation ranges), and is no broader than IPv4 `/10` or IPv6 `/24`.
-- It requires a `200` response with `text/plain`, at most 64 KiB, and at most 256 entries. It doesn't follow
-  redirects.
-- It replaces the lists only when both pass. Otherwise, it keeps the last good lists and retries after 30 seconds,
-  doubling the delay each time up to `interval`.
-- It uses an embedded snapshot until the first download succeeds, so Caddy never runs with an empty list.
+- not valid, or not public, such as a private or reserved one
+- broader than `/10` for IPv4 or `/24` for IPv6
 
-## Updates
+These checks can't tell whether a public range really belongs to Cloudflare. For that, the module relies on Cloudflare's
+website and its certificate.
 
-Every change to the module's code that's merged to `master` is released as the next patch version. Every week, a
-workflow opens a pull request when Cloudflare's lists change, and that pull request is never merged automatically.
+If one range fails, or either list can't be downloaded, both lists stay as they were. The next try is after 30 seconds,
+then after twice as long each time, up to an hour.
 
-If you build Caddy with xcaddy in a Dockerfile, Renovate can update the module for you through
+The module doesn't block anyone. If visitors can reach your server without going through Cloudflare, Caddy still
+serves them, under their own IP address.
+
+Report vulnerabilities as described in the [security policy](SECURITY.md).
+
+## Update
+
+Every change to the module is released as a new version, also when Cloudflare's ranges change, to update the built-in
+copy. You don't need that release to get the new ranges, because Caddy downloads them.
+
+If you build Caddy in a Dockerfile, [Renovate](https://docs.renovatebot.com) can update the version with its preset
 [`customManagers:dockerfileVersions`](https://docs.renovatebot.com/presets-customManagers/#custommanagersdockerfileversions):
 
 ```dockerfile
 # renovate: datasource=go depName=github.com/guzlewski/caddy-cloudflare-ip
-ARG CLOUDFLARE_IP_VERSION=v0.1.3
+ARG CLOUDFLARE_IP_VERSION=v1.0.0
 RUN xcaddy build --with github.com/guzlewski/caddy-cloudflare-ip@${CLOUDFLARE_IP_VERSION}
 ```
 
 ## Development
 
-The repository has the following layout:
+[ARCHITECTURE.md](ARCHITECTURE.md) explains why the code is built this way, what it relies on in Caddy, and which
+trade-offs are deliberate.
 
-```text
-*.go                  the Caddy module and the refresher that downloads the lists
-internal/ranges       downloads and validates the lists, and embeds the snapshot
-cmd/update-ranges     refreshes the embedded snapshot
-tests/smoke.sh        end-to-end checks against a Caddy build
-```
-
-To test your changes, you need Go, [xcaddy](https://github.com/caddyserver/xcaddy),
-[golangci-lint](https://golangci-lint.run), and curl. Run the following commands:
+To test your changes, run the following commands. The smoke test needs curl 8.2 or later, OpenSSL, and Python 3.
 
 ```sh
 go test -race ./...
@@ -133,12 +123,6 @@ golangci-lint run
 xcaddy build --with github.com/guzlewski/caddy-cloudflare-ip=.
 tests/smoke.sh ./caddy
 ```
-
-To refresh the embedded snapshot, run `go run ./cmd/update-ranges`.
-
-Renovate keeps the dependencies up to date. After CI passes, it merges updates other than major ones
-automatically, 3 days after their release, and security fixes without waiting. For a minor or major release, run the CI workflow manually and choose the part of
-the version to increase.
 
 ## License
 
