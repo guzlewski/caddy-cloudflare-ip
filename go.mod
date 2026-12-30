@@ -2,6 +2,9 @@ module github.com/guzlewski/caddy-cloudflare-ip
 
 go 1.26.0
 
+// Use v1.0.0 or later, which has no interval and timeout options.
+retract [v0.0.0, v0.9.9]
+
 require (
 	github.com/caddyserver/caddy/v2 v2.11.9
 	go.uber.org/zap v1.28.0
